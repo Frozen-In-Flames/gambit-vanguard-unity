@@ -37,6 +37,10 @@ namespace GambitVanguard
         // Touch sticks: each tracks its own fingerId.
         private Vector2 walkVec, aimVec; private int walkFinger = -1, aimFinger = -1;
         private bool fireHeld;
+        private AudioSource sfx;
+        private readonly System.Collections.Generic.Dictionary<string, AudioClip> clips =
+            new System.Collections.Generic.Dictionary<string, AudioClip>();
+        private float shake;
 
         private void Start()
         {
@@ -46,10 +50,29 @@ namespace GambitVanguard
                 var go = new GameObject("Main Camera"); go.tag = "MainCamera";
                 cam = go.AddComponent<Camera>(); go.AddComponent<AudioListener>();
             }
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = 60;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.03f, 0.04f, 0.10f);
+            cam.allowHDR = true;
             var lightGo = new GameObject("Sun");
             var light = lightGo.AddComponent<Light>(); light.type = LightType.Directional;
-            light.intensity = 1.2f; lightGo.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
-            RenderSettings.ambientLight = new Color(0.35f, 0.38f, 0.5f);
+            light.intensity = 1.35f; light.color = new Color(1f, 0.92f, 0.82f);
+            light.shadows = LightShadows.Soft; light.shadowStrength = 0.75f;
+            lightGo.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+            // Rim/fill lights: ice blue and fire orange, Frozen In Flames palette.
+            AddPointLight(new Vector3(-9f, 6f, -6f), new Color(0.35f, 0.65f, 1f), 1.1f, 26f);
+            AddPointLight(new Vector3(9f, 5f, 7f), new Color(1f, 0.45f, 0.18f), 0.9f, 24f);
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.30f, 0.38f, 0.58f);
+            RenderSettings.ambientEquatorColor = new Color(0.16f, 0.18f, 0.30f);
+            RenderSettings.ambientGroundColor = new Color(0.05f, 0.05f, 0.10f);
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            RenderSettings.fogColor = new Color(0.05f, 0.07f, 0.16f);
+            RenderSettings.fogDensity = 0.012f;
+            sfx = gameObject.AddComponent<AudioSource>();
+            sfx.playOnAwake = false; sfx.volume = 0.8f;
             NewMatch(0);
         }
 
@@ -63,9 +86,23 @@ namespace GambitVanguard
             PositionBoardCamera();
         }
 
-        private static Material Mat(Color c)
+        private static Material Mat(Renderer r, Color c)
+        { return Mat(r, c, 0.15f, 0.55f, 0f); }
+        private static Material Mat(Renderer r, Color c, float metallic, float smoothness, float emission)
         {
-            var m = new Material(Shader.Find("Standard")); m.color = c; return m;
+            var baseMat = Resources.Load<Material>("GambitLit");
+            var m = baseMat != null ? new Material(baseMat) : new Material(r.sharedMaterial);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
+            if (m.HasProperty("_Color")) m.SetColor("_Color", c);
+            m.color = c;
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
+            if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", smoothness);
+            if (emission > 0f && m.HasProperty("_EmissionColor"))
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", c * emission);
+            }
+            return m;
         }
         private static GameObject Prim(PrimitiveType t, Transform parent, Vector3 pos,
                                        Vector3 scale, Color color, string name)
@@ -73,11 +110,72 @@ namespace GambitVanguard
             var go = GameObject.CreatePrimitive(t); go.name = name;
             go.transform.SetParent(parent, false); go.transform.localPosition = pos;
             go.transform.localScale = scale;
-            go.GetComponent<Renderer>().material = Mat(color);
+            var rend = go.GetComponent<Renderer>();
+            bool glow = name == "Highlight" || name == "Projectile" || name == "Base"
+                        || name == "Crown" || name == "Mitre";
+            rend.material = Mat(rend, color, glow ? 0.4f : 0.2f, glow ? 0.8f : 0.5f,
+                                glow ? 0.85f : 0f);
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            rend.receiveShadows = true;
             return go;
         }
         private static Color Hex(string h)
         { Color c; return ColorUtility.TryParseHtmlString(h, out c) ? c : Color.white; }
+
+        private void AddPointLight(Vector3 pos, Color color, float intensity, float range)
+        {
+            var go = new GameObject("AccentLight");
+            go.transform.position = pos;
+            var l = go.AddComponent<Light>();
+            l.type = LightType.Point; l.color = color;
+            l.intensity = intensity; l.range = range;
+        }
+
+        // Procedural audio: synthesized clips, zero audio files.
+        private void PlayTone(string key, float f0, float f1, float dur, float vol)
+        {
+            if (sfx == null) return;
+            AudioClip clip;
+            if (!clips.TryGetValue(key, out clip))
+            {
+                int rate = 44100; int n = (int)(rate * dur);
+                var data = new float[n];
+                for (int i = 0; i < n; i++)
+                {
+                    float t = (float)i / rate;
+                    float f = Mathf.Lerp(f0, f1, (float)i / n);
+                    float env = Mathf.Exp(-3.5f * (float)i / n);
+                    data[i] = Mathf.Sin(2f * Mathf.PI * f * t) * env
+                            + 0.35f * Mathf.Sin(4f * Mathf.PI * f * t) * env;
+                }
+                clip = AudioClip.Create(key, n, 1, rate, false);
+                clip.SetData(data, 0); clips[key] = clip;
+            }
+            sfx.PlayOneShot(clip, vol);
+        }
+
+        // Particle burst, procedural, no assets.
+        private void Burst(Vector3 pos, Color color, int count, float speed)
+        {
+            var go = new GameObject("Burst");
+            go.transform.position = arenaRoot != null
+                ? arenaRoot.transform.TransformPoint(pos) : pos;
+            var ps = go.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.duration = 0.5f; main.loop = false;
+            main.startLifetime = 0.55f; main.startSpeed = speed;
+            main.startSize = 0.09f; main.startColor = color;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.stopAction = ParticleSystemStopAction.Destroy;
+            var emission = ps.emission; emission.rateOverTime = 0f;
+            emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)count) });
+            var shape = ps.shape; shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.15f;
+            var rend = go.GetComponent<ParticleSystemRenderer>();
+            var baseMat = Resources.Load<Material>("GambitLit");
+            if (baseMat != null) { var m = new Material(baseMat); m.color = color; rend.material = m; }
+            ps.Play();
+        }
 
         // ---------- Board ----------
         private void BuildBoard()
@@ -149,6 +247,33 @@ namespace GambitVanguard
                 else HandleBoardClick();
             }
             else if (match.Phase == Phase.Duel) UpdateDuel();
+            AnimateBoard();
+        }
+
+        private void AnimateBoard()
+        {
+            if (boardRoot == null || !boardRoot.activeSelf) return;
+            float t = Time.time;
+            foreach (Transform child in boardRoot.transform)
+            {
+                if (child.name.StartsWith("Piece_"))
+                {
+                    var tag = child.GetComponent<PieceTag>();
+                    bool sel = selected != null && tag != null && tag.UnitId == selected.Id;
+                    float baseY = 0f;
+                    child.localPosition = new Vector3(child.localPosition.x,
+                        baseY + (sel ? 0.16f + Mathf.Sin(t * 5f) * 0.05f
+                                     : Mathf.Sin(t * 1.6f + child.localPosition.x) * 0.015f),
+                        child.localPosition.z);
+                    if (sel) child.localRotation = Quaternion.Euler(0f, Mathf.Sin(t * 2.5f) * 12f, 0f);
+                    else child.localRotation = Quaternion.identity;
+                }
+                else if (child.name == "Highlight")
+                {
+                    float s = 0.55f + Mathf.Sin(t * 4f) * 0.07f;
+                    child.localScale = new Vector3(s, 0.03f, s);
+                }
+            }
         }
 
         private void HandleBoardClick()
@@ -169,7 +294,7 @@ namespace GambitVanguard
                 if (u != null && u.Side == 0)
                 {
                     selected = u; highlights.Clear(); highlights.AddRange(match.LegalMoves(u));
-                    status = u.Kind + " selected. " + GambitData.Weapon(u.Kind).Name + ".";
+                    status = u.Kind + " selected. " + GambitData.Weapon(u.Kind).Name + "."; PlayTone("select", 660f, 880f, 0.12f, 0.5f);
                     BuildBoard(); return;
                 }
                 if (u != null && selected != null)
@@ -300,7 +425,11 @@ namespace GambitVanguard
             Vector3 pos = playerObj.transform.localPosition + delta;
             pos.x = Mathf.Clamp(pos.x, -14f, 14f); pos.z = Mathf.Clamp(pos.z, -10f, 10f);
             pos.y = 1.6f; playerObj.transform.localPosition = pos;
-            cam.transform.position = arenaRoot.transform.TransformPoint(pos);
+            shake = Mathf.Max(0f, shake - dt * 1.6f);
+            Vector3 shakeOff = shake > 0f
+                ? new Vector3(Random.Range(-1f, 1f), Random.Range(-1f, 1f), 0f) * shake * 0.12f
+                : Vector3.zero;
+            cam.transform.position = arenaRoot.transform.TransformPoint(pos) + shakeOff;
             cam.transform.rotation = Quaternion.Euler(-pitch * Mathf.Rad2Deg, 90f - yaw * Mathf.Rad2Deg, 0f);
             cam.fieldOfView = 70f;
 
@@ -348,7 +477,7 @@ namespace GambitVanguard
         {
             if (pCooldown > 0f || pReload > 0f) return;
             if (pAmmo <= 0) { StartReload(); return; }
-            pAmmo--; pCooldown = 1f / pWeapon.FireRate;
+            pAmmo--; pCooldown = 1f / pWeapon.FireRate; PlayTone("fire", 880f, 220f, 0.16f, 0.7f); shake = Mathf.Min(shake + 0.12f, 0.3f);
             Vector3 origin = playerObj.transform.localPosition + new Vector3(0f, -0.15f, 0f);
             for (int i = 0; i < pWeapon.ProjectileCount; i++)
             {
@@ -385,6 +514,8 @@ namespace GambitVanguard
                     if (Vector3.Distance(pp, ep) < 0.75f)
                     {
                         eHp -= p.Damage; dead = true;
+                        Burst(pp, new Color(1f, 0.55f, 0.2f), 22, 3.2f);
+                        PlayTone("hit", 320f, 140f, 0.18f, 0.8f);
                         if (duelAtk.Perks.Contains("vampiric_core"))
                             pHp = Mathf.Min(pMaxHp, pHp + 15f);
                     }
@@ -392,7 +523,9 @@ namespace GambitVanguard
                 if (!dead && !p.FromPlayer)
                 {
                     if (Vector3.Distance(pp, playerObj.transform.localPosition) < 0.7f)
-                    { pHp -= p.Damage; dead = true; }
+{ pHp -= p.Damage; dead = true; shake = Mathf.Min(shake + 0.25f, 0.5f);
+                      Burst(pp, new Color(0.4f, 0.7f, 1f), 18, 2.6f);
+                      PlayTone("hurt", 200f, 90f, 0.22f, 0.8f); }
                 }
                 if (dead) { Destroy(p.Obj); projectiles.RemoveAt(i); }
             }

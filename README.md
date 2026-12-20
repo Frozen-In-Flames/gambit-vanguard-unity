@@ -79,3 +79,27 @@ castling or en passant.
 Prepared for Aries Hilton's Unity Spark closed beta seat
 (20,000 promo credits, expiring Jun 7, 2027). Import this project
 in the Spark editor to run and extend it with Spark credits.
+
+## v0.2.0 Unity-native improvements
+
+Built and captured on Azure with Unity Editor 6000.0.64f1 under
+Unity Personal. Real gameplay video in the v0.2.0 release:
+board moves, capture duel, projectile fire, perk flow, 527 frames
+at 30 fps, 17.6 seconds.
+
+- Lighting: warm directional sun with soft shadows, ice-blue and
+  fire-orange accent point lights, trilight ambient, exponential
+  fog, HDR camera, dark graded background.
+- Materials: Standard-shader material asset in Resources so the
+  shader ships in the player; metallic and smoothness per part,
+  emissive bases, crowns, highlights, and projectiles.
+- Particles: procedural burst effects on projectile hits and
+  player damage, zero particle assets.
+- Audio: synthesized procedural clips for select, fire, hit, and
+  hurt, zero audio files.
+- Animation: selected piece hover and turn, idle piece bob,
+  pulsing move highlights, camera shake on fire and damage.
+- Capture: RenderTexture frame capture driver plus editor
+  playmode capture entry, used for the proof video.
+
+Linux player build is attached to the release as a tar.gz.

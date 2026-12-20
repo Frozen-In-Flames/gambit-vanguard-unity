@@ -35,10 +35,35 @@ namespace GambitVanguard
                 }
         }
 
+        private RenderTexture rt;
+        private Texture2D tex;
+        private void CaptureFrame()
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+            if (rt == null)
+            {
+                rt = new RenderTexture(960, 540, 24);
+                tex = new Texture2D(960, 540, TextureFormat.RGB24, false);
+            }
+            var prev = cam.targetTexture;
+            cam.targetTexture = rt;
+            cam.Render();
+            cam.targetTexture = prev;
+            RenderTexture.active = rt;
+            tex.ReadPixels(new Rect(0, 0, 960, 540), 0, 0);
+            tex.Apply();
+            RenderTexture.active = null;
+            File.WriteAllBytes(
+                Path.Combine(outDir, string.Format("frame_{0:D05}.jpg", frame++)),
+                tex.EncodeToJPG(82));
+        }
+
         private void Start()
         {
             Directory.CreateDirectory(outDir);
             Screen.SetResolution(1280, 720, false);
+            QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 30;
             Time.captureDeltaTime = 1f / 30f;
             game = FindObjectOfType<GambitGame>();
@@ -128,8 +153,7 @@ namespace GambitVanguard
             }
             if (t > 55f && endAt < 0f) endAt = t + 0.5f;
 
-            ScreenCapture.CaptureScreenshot(
-                Path.Combine(outDir, string.Format("frame_{0:D05}.png", frame++)));
+            CaptureFrame();
             if (endAt > 0f && t >= endAt)
             {
                 Debug.Log("GAMBIT_CAPTURE_DONE frames=" + frame);
