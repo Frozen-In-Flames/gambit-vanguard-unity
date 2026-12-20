@@ -36,6 +36,16 @@ public static class Program
         // promotion
         var m3=new Match(); var pawn=m3.At(6,0); m3.At(1,0).Alive=false; m3.At(0,0).Alive=false; pawn.Row=1;
         Move pm=default(Move); foreach(var mv in m3.LegalMoves(pawn)) if(mv.Row==0&&mv.Col==0) pm=mv; m3.DeclareMove(pm); Check("promotion to queen", pawn.Kind==PieceKind.Queen);
+        // v0.3 balance: enemy damage/spread scaling, best perk
+        var m4=new Match(); WeaponDef ew; int ehp; float esp;
+        m4.DuelStats(m4.At(1,4), out ew, out ehp, out esp);
+        Check("chapter1 enemy pawn damage scaled", ew.Damage < 24f && ew.Damage > 12f);
+        Check("chapter1 enemy spread widened", ew.Spread > GambitData.Weapon(PieceKind.Pawn).Spread);
+        WeaponDef pw; int php; float psp; m4.DuelStats(m4.At(6,4), out pw, out php, out psp);
+        Check("player pawn damage unscaled", pw.Damage==24f);
+        var m5=new Match(GambitData.Campaign[2]); WeaponDef ew3; int ehp3; float esp3;
+        m5.DuelStats(m5.At(1,4), out ew3, out ehp3, out esp3);
+        Check("chapter3 enemy near full damage", ew3.Damage > ew.Damage);
         Console.WriteLine(passed+" passed, "+failed+" failed");
         return failed==0?0:1;
     }

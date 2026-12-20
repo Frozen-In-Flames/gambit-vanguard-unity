@@ -25,7 +25,9 @@ namespace GambitVanguard
         private float aiDelay;
 
         // Duel state
-        private Unit duelAtk, duelDef;
+        private Unit duelAtk, duelDef, playerUnit, enemyUnit;
+        private bool aiMovesNext = true;
+        private int lastFromRow = -1, lastFromCol = -1, lastToRow = -1, lastToCol = -1;
         private WeaponDef pWeapon, eWeapon;
         private float pHp, pMaxHp, eHp, eMaxHp, pSpeed, eSpeed;
         private int pAmmo; private float pCooldown, pReload, eCooldown, duelClock;
@@ -41,6 +43,18 @@ namespace GambitVanguard
         private readonly System.Collections.Generic.Dictionary<string, AudioClip> clips =
             new System.Collections.Generic.Dictionary<string, AudioClip>();
         private float shake;
+        private float dashCooldown, dashTime, invulnTime, sinceHurt, hitmarkTime, hurtFlash, duelIntro;
+        private bool dashQueued;
+        private int eShots; private float ePause;
+        private GameObject healthOrb; private float orbRespawn;
+        private Light muzzleLight;
+        private static readonly Vector3[] Pillars =
+        {
+            new Vector3(-6f, 1.5f, -4f), new Vector3(-6f, 1.5f, 4f),
+            new Vector3(6f, 1.5f, -4f), new Vector3(6f, 1.5f, 4f),
+            new Vector3(0f, 1.5f, -6f), new Vector3(0f, 1.5f, 6f),
+            new Vector3(-2.5f, 1.5f, 0f), new Vector3(2.5f, 1.5f, 0f),
+        };
 
         private void Start()
         {
@@ -190,6 +204,10 @@ namespace GambitVanguard
                     (r + c) % 2 == 0 ? lightSq : darkSq, "Square_" + r + "_" + c);
                 sq.AddComponent<SquareTag>().Init(r, c);
             }
+            if (lastToRow >= 0)
+                Prim(PrimitiveType.Cube, boardRoot.transform,
+                    new Vector3(lastToCol - 3.5f, 0.005f, lastToRow - 3.5f),
+                    new Vector3(0.96f, 0.02f, 0.96f), new Color(0.95f, 0.8f, 0.25f), "Highlight");
             foreach (var u in match.Units) if (u.Alive) BuildPiece(u);
             foreach (var m in highlights)
                 Prim(PrimitiveType.Cylinder, boardRoot.transform,
@@ -310,6 +328,10 @@ namespace GambitVanguard
 
         private void Declare(Move m)
         {
+            var mover = match.ById(m.UnitId);
+            aiMovesNext = mover != null && mover.Side == 0;
+            lastFromRow = mover.Row; lastFromCol = mover.Col;
+            lastToRow = m.Row; lastToCol = m.Col;
             selected = null; highlights.Clear();
             bool duel = match.DeclareMove(m);
             if (duel) StartDuel();
@@ -334,16 +356,24 @@ namespace GambitVanguard
         {
             duelAtk = match.ById(match.Pending.Value.UnitId);
             duelDef = match.ById(match.Pending.Value.CaptureId);
+            // The player always fights as their own White piece, attacker
+            // or defender. (v0.2 handed the player the Black attacker on
+            // AI-initiated captures.)
+            playerUnit = duelAtk.Side == 0 ? duelAtk : duelDef;
+            enemyUnit = duelAtk.Side == 0 ? duelDef : duelAtk;
             int hp; float spd;
-            match.DuelStats(duelAtk, out pWeapon, out hp, out spd);
+            match.DuelStats(playerUnit, out pWeapon, out hp, out spd);
             pMaxHp = pHp = hp; pSpeed = spd; pAmmo = pWeapon.AmmoMax;
-            match.DuelStats(duelDef, out eWeapon, out hp, out spd);
+            match.DuelStats(enemyUnit, out eWeapon, out hp, out spd);
             eMaxHp = eHp = hp; eSpeed = spd;
-            pCooldown = pReload = eCooldown = 0f; duelClock = GambitData.DuelSeconds;
+            pCooldown = pReload = 0f; eCooldown = 0.9f; eShots = 0; ePause = 0f;
+            dashCooldown = dashTime = invulnTime = hitmarkTime = hurtFlash = 0f;
+            sinceHurt = 99f; duelIntro = 1.6f; orbRespawn = 0f;
+            duelClock = GambitData.DuelSeconds;
             yaw = 0f; pitch = 0f; walkVec = aimVec = Vector2.zero;
             walkFinger = aimFinger = -1; fireHeld = false;
             BuildArena();
-            status = "Duel: " + duelAtk.Kind + " vs " + duelDef.Kind + ". Defender holds on expiry.";
+            status = "Duel: your " + playerUnit.Kind + " (" + (playerUnit == duelAtk ? "attacker" : "defender, hold the square") + ") vs " + enemyUnit.Kind + ". Shift or DASH to dodge.";
         }
 
         private void BuildArena()
@@ -362,15 +392,15 @@ namespace GambitVanguard
                  new Vector3(0.5f, 4f, 22f), wall, "WallE");
             Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(-15f, 2f, 0),
                  new Vector3(0.5f, 4f, 22f), wall, "WallW");
-            var rng = new System.Random(20261219);
-            for (int i = 0; i < 8; i++)
-                Prim(PrimitiveType.Cylinder, arenaRoot.transform,
-                    new Vector3((float)(rng.NextDouble() * 20 - 10), 1.5f, (float)(rng.NextDouble() * 14 - 7)),
+            foreach (var pp in Pillars)
+                Prim(PrimitiveType.Cylinder, arenaRoot.transform, pp,
                     new Vector3(1.2f, 3f, 1.2f), new Color(0.3f, 0.35f, 0.6f), "Pillar");
             playerObj = new GameObject("Player");
             playerObj.transform.SetParent(arenaRoot.transform, false);
             playerObj.transform.localPosition = new Vector3(-8f, 1.6f, 0f);
-            enemyObj = BuildDuelist(duelDef, new Vector3(8f, 0f, 0f));
+            enemyObj = BuildDuelist(enemyUnit, new Vector3(8f, 0f, 0f));
+            healthOrb = Prim(PrimitiveType.Sphere, arenaRoot.transform, new Vector3(0f, 1.1f, 0f), Vector3.one * 0.55f, new Color(0.25f, 0.95f, 0.45f), "Highlight");
+            var oc = healthOrb.GetComponent<Collider>(); if (oc != null) Destroy(oc);
         }
 
         private GameObject BuildDuelist(Unit u, Vector3 pos)
@@ -419,19 +449,50 @@ namespace GambitVanguard
                 pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * 0.08f, -0.6f, 0.6f);
             }
             if (move.magnitude > 1f) move = move.normalized;
+            dashCooldown -= dt; invulnTime -= dt; hitmarkTime -= dt; hurtFlash -= dt;
+            duelIntro -= dt; sinceHurt += dt;
+            if (sinceHurt > 4f && pHp > 0f) pHp = Mathf.Min(pMaxHp, pHp + 6f * dt);
+            if ((Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift) || dashQueued)
+                && dashCooldown <= 0f)
+            {
+                dashTime = 0.22f; dashCooldown = 2.2f; invulnTime = 0.28f;
+                PlayTone("dash", 300f, 900f, 0.18f, 0.55f);
+                Burst(playerObj.transform.localPosition, new Color(0.4f, 0.8f, 1f), 14, 2.2f);
+            }
+            dashQueued = false;
             Vector3 fwd = new Vector3(Mathf.Cos(yaw), 0f, -Mathf.Sin(yaw));
             Vector3 right = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
-            Vector3 delta = (fwd * move.y + right * move.x) * pSpeed * dt;
+            Vector3 dashDir = move.magnitude > 0.1f ? (fwd * move.y + right * move.x).normalized : fwd;
+            if (dashTime > 0f) dashTime -= dt;
+            Vector3 delta = (fwd * move.y + right * move.x) * pSpeed * dt
+                            + (dashTime > 0f ? dashDir * pSpeed * 1.6f * dt : Vector3.zero);
             Vector3 pos = playerObj.transform.localPosition + delta;
             pos.x = Mathf.Clamp(pos.x, -14f, 14f); pos.z = Mathf.Clamp(pos.z, -10f, 10f);
+            pos = PushOutOfPillars(pos, 0.55f);
             pos.y = 1.6f; playerObj.transform.localPosition = pos;
+            // Health orb: +25, respawns after 12s. Contested center.
+            if (healthOrb != null)
+            {
+                if (orbRespawn > 0f) { orbRespawn -= dt; healthOrb.SetActive(orbRespawn <= 0f); }
+                else
+                {
+                    healthOrb.transform.localPosition = new Vector3(0f, 1.1f + Mathf.Sin(Time.time * 2.4f) * 0.15f, 0f);
+                    healthOrb.transform.localScale = Vector3.one * (0.55f + Mathf.Sin(Time.time * 3f) * 0.06f);
+                    if (Vector3.Distance(pos, healthOrb.transform.localPosition) < 1.1f && pHp < pMaxHp)
+                    {
+                        pHp = Mathf.Min(pMaxHp, pHp + 25f); orbRespawn = 12f;
+                        healthOrb.SetActive(false); PlayTone("pickup", 520f, 1040f, 0.22f, 0.7f);
+                        Burst(pos, new Color(0.3f, 1f, 0.5f), 20, 2.6f);
+                    }
+                }
+            }
             shake = Mathf.Max(0f, shake - dt * 1.6f);
             Vector3 shakeOff = shake > 0f
                 ? new Vector3(Random.Range(-1f, 1f), Random.Range(-1f, 1f), 0f) * shake * 0.12f
                 : Vector3.zero;
             cam.transform.position = arenaRoot.transform.TransformPoint(pos) + shakeOff;
             cam.transform.rotation = Quaternion.Euler(-pitch * Mathf.Rad2Deg, 90f - yaw * Mathf.Rad2Deg, 0f);
-            cam.fieldOfView = 70f;
+            cam.fieldOfView = dashTime > 0f ? 78f : 70f;
 
             pCooldown -= dt; eCooldown -= dt;
             if (pReload > 0f) { pReload -= dt; if (pReload <= 0f) pAmmo = pWeapon.AmmoMax; }
@@ -445,21 +506,27 @@ namespace GambitVanguard
             Vector3 toPlayer = pos - new Vector3(ep.x, 1.6f, ep.z);
             float dist = toPlayer.magnitude;
             Vector3 eMove = Vector3.zero;
-            if (dist > 7f) eMove += toPlayer.normalized;
+            if (dist > 10f) eMove += toPlayer.normalized;
+            else if (dist < 5.5f) eMove -= toPlayer.normalized * 0.8f;
             eMove += new Vector3(Mathf.Sin(Time.time * 1.3f), 0f, Mathf.Cos(Time.time * 1.3f)) * 0.6f;
             ep += eMove.normalized * eSpeed * 0.55f * dt;
-            ep.x = Mathf.Clamp(ep.x, -14f, 14f); ep.z = Mathf.Clamp(ep.z, -10f, 10f); ep.y = 0f;
+            ep.x = Mathf.Clamp(ep.x, -14f, 14f); ep.z = Mathf.Clamp(ep.z, -10f, 10f);
+            ep = PushOutOfPillars(ep, 0.6f); ep.y = 0f;
             enemyObj.transform.localPosition = ep;
             enemyObj.transform.rotation = Quaternion.LookRotation(
                 new Vector3(toPlayer.x, 0f, toPlayer.z), Vector3.up);
-            if (eCooldown <= 0f && dist < 22f)
+            ePause -= dt;
+            if (eCooldown <= 0f && ePause <= 0f && dist < 22f)
             {
                 eCooldown = 1f / eWeapon.FireRate;
+                // Burst discipline: a breathing pause after each magazine
+                // worth of shots, so dodging and cover actually pay off.
+                if (++eShots >= Mathf.Max(3, eWeapon.AmmoMax / 2)) { eShots = 0; ePause = 0.85f; }
                 for (int i = 0; i < eWeapon.ProjectileCount; i++)
                 {
                     Vector3 dir = (pos - (ep + new Vector3(0f, 1.3f, 0f))).normalized;
                     dir += new Vector3(Random.Range(-1f, 1f), Random.Range(-0.4f, 0.4f),
-                                       Random.Range(-1f, 1f)) * eWeapon.Spread * 4f;
+                                       Random.Range(-1f, 1f)) * eWeapon.Spread;
                     SpawnProjectile(ep + new Vector3(0f, 1.3f, 0f), dir.normalized,
                         eWeapon.ProjectileSpeed, eWeapon.Damage, false, Hex(eWeapon.ColorHex));
                 }
@@ -470,6 +537,21 @@ namespace GambitVanguard
             else if (duelClock <= 0f) EndDuel(false, true); // defender holds
         }
 
+        private static Vector3 PushOutOfPillars(Vector3 pos, float radius)
+        {
+            foreach (var pil in Pillars)
+            {
+                var d = new Vector2(pos.x - pil.x, pos.z - pil.z);
+                float min = 0.62f + radius;
+                if (d.magnitude < min && d.magnitude > 0.001f)
+                {
+                    d = d.normalized * min;
+                    pos.x = pil.x + d.x; pos.z = pil.z + d.y;
+                }
+            }
+            return pos;
+        }
+
         private void StartReload()
         { if (pReload <= 0f && pAmmo < pWeapon.AmmoMax) pReload = pWeapon.ReloadTime; }
 
@@ -478,6 +560,8 @@ namespace GambitVanguard
             if (pCooldown > 0f || pReload > 0f) return;
             if (pAmmo <= 0) { StartReload(); return; }
             pAmmo--; pCooldown = 1f / pWeapon.FireRate; PlayTone("fire", 880f, 220f, 0.16f, 0.7f); shake = Mathf.Min(shake + 0.12f, 0.3f);
+            Burst(playerObj.transform.localPosition + new Vector3(Mathf.Cos(yaw), -0.15f, -Mathf.Sin(yaw)) * 0.8f,
+                  Hex(pWeapon.ColorHex), 6, 1.4f);
             Vector3 origin = playerObj.transform.localPosition + new Vector3(0f, -0.15f, 0f);
             for (int i = 0; i < pWeapon.ProjectileCount; i++)
             {
@@ -508,22 +592,26 @@ namespace GambitVanguard
                 p.Obj.transform.localPosition += p.Vel * dt;
                 Vector3 pp = p.Obj.transform.localPosition;
                 bool dead = p.Life <= 0f || Mathf.Abs(pp.x) > 15f || Mathf.Abs(pp.z) > 11f || pp.y < 0f;
+                if (!dead) foreach (var pil in Pillars)
+                    if (pp.y < 3f && new Vector2(pp.x - pil.x, pp.z - pil.z).magnitude < 0.62f)
+                    { dead = true; Burst(pp, new Color(0.7f, 0.75f, 1f), 8, 1.8f); break; }
                 if (!dead && p.FromPlayer)
                 {
                     Vector3 ep = enemyObj.transform.localPosition + new Vector3(0f, 1.1f, 0f);
                     if (Vector3.Distance(pp, ep) < 0.75f)
                     {
-                        eHp -= p.Damage; dead = true;
+                        eHp -= p.Damage; dead = true; hitmarkTime = 0.18f;
                         Burst(pp, new Color(1f, 0.55f, 0.2f), 22, 3.2f);
                         PlayTone("hit", 320f, 140f, 0.18f, 0.8f);
-                        if (duelAtk.Perks.Contains("vampiric_core"))
+                        if (playerUnit.Perks.Contains("vampiric_core"))
                             pHp = Mathf.Min(pMaxHp, pHp + 15f);
                     }
                 }
                 if (!dead && !p.FromPlayer)
                 {
                     if (Vector3.Distance(pp, playerObj.transform.localPosition) < 0.7f)
-{ pHp -= p.Damage; dead = true; shake = Mathf.Min(shake + 0.25f, 0.5f);
+{ dead = true; if (invulnTime > 0f) { /* dashed through it */ }
+  else { pHp -= p.Damage; sinceHurt = 0f; hurtFlash = 0.35f; shake = Mathf.Min(shake + 0.25f, 0.5f); }
                       Burst(pp, new Color(0.4f, 0.7f, 1f), 18, 2.6f);
                       PlayTone("hurt", 200f, 90f, 0.22f, 0.8f); }
                 }
@@ -531,19 +619,24 @@ namespace GambitVanguard
             }
         }
 
-        private void EndDuel(bool attackerWins, bool timer)
+        private void EndDuel(bool playerWins, bool timer)
         {
+            bool attackerWins = timer ? false : (playerWins == (duelAtk.Side == 0));
             var victor = match.ResolveDuel(attackerWins, timer);
+            PlayTone(victor.Side == 0 ? "victory" : "defeat",
+                     victor.Side == 0 ? 523f : 330f, victor.Side == 0 ? 1046f : 165f, 0.4f, 0.7f);
             DestroyArena(); BuildBoard(); PositionBoardCamera();
             status = match.Log[match.Log.Count - 1];
             if (match.Phase == Phase.Perk && victor.Side == 1)
             {
                 // AI picks its own perk immediately.
-                match.PickPerk(match.PerkChoices[0].Id);
-                status += " " + match.Log[match.Log.Count - 1] + " Your move, White.";
+                match.PickPerk(match.BestPerkChoice().Id);
+                status += " " + match.Log[match.Log.Count - 1];
+                if (aiMovesNext) { aiTurnPending = true; aiDelay = 0.7f; }
+                else status += " Your move, White.";
             }
             else if (match.Phase == Phase.Board)
-            { aiTurnPending = true; aiDelay = 0.7f; }
+            { if (aiMovesNext) { aiTurnPending = true; aiDelay = 0.7f; } }
         }
 
         // Touch layout mirrors Polyglot v3.38.2: WALK, AIM beside it,
@@ -556,6 +649,8 @@ namespace GambitVanguard
             return new Rect(Screen.width - w - 16f, Screen.height - 190f, w, 84f); }
         private Rect ReloadRect() { var f = FireRect();
             return new Rect(f.x, f.yMax + 10f, f.width, 64f); }
+        private Rect DashRect() { var f = FireRect();
+            return new Rect(f.x - f.width - 10f, f.y, f.width, 84f); }
 
         private void ReadTouchSticks()
         {
@@ -568,6 +663,8 @@ namespace GambitVanguard
                 if (FireRect().Contains(gui)) { fireHeld = true; continue; }
                 if (ReloadRect().Contains(gui))
                 { if (t.phase == TouchPhase.Began) StartReload(); continue; }
+                if (DashRect().Contains(gui))
+                { if (t.phase == TouchPhase.Began) dashQueued = true; continue; }
                 if (WalkRect().Contains(gui) && (walkFinger == -1 || walkFinger == t.fingerId))
                 { walkFinger = t.fingerId; walkSeen = true; walkVec = StickVec(WalkRect(), gui); }
                 else if (AimRect().Contains(gui) && (aimFinger == -1 || aimFinger == t.fingerId))
@@ -590,6 +687,11 @@ namespace GambitVanguard
             var big = new GUIStyle(GUI.skin.label) { fontSize = 20, wordWrap = true };
             var btn = new GUIStyle(GUI.skin.button) { fontSize = 18 };
             GUI.Label(new Rect(16, 10, Screen.width - 32, 64), status, big);
+            float mw = 0f, mb = 0f;
+            foreach (var u in match.Units) if (u.Alive && u.Kind != PieceKind.King)
+            { if (u.Side == 0) mw += GambitData.Value(u.Kind); else mb += GambitData.Value(u.Kind); }
+            GUI.Label(new Rect(Screen.width - 330, 120, 314, 30),
+                "Material  White " + mw.ToString("0") + "  Black " + mb.ToString("0"), big);
             for (int i = 0; i < GambitData.Campaign.Length; i++)
                 if (GUI.Button(new Rect(16 + i * 210, 74, 200, 40),
                                GambitData.Campaign[i].Name.Split(':')[0], btn))
@@ -602,13 +704,25 @@ namespace GambitVanguard
                     "You " + duelAtk.Kind + " HP " + Mathf.CeilToInt(Mathf.Max(0f, pHp)) + "/" + (int)pMaxHp
                     + "  Ammo " + pAmmo + (pReload > 0f ? " reloading" : "")
                     + "\nEnemy " + duelDef.Kind + " HP " + Mathf.CeilToInt(Mathf.Max(0f, eHp)) + "/" + (int)eMaxHp
-                    + "\nClock " + Mathf.CeilToInt(Mathf.Max(0f, duelClock)) + "s  " + pWeapon.Name, big);
+                    + "\nClock " + Mathf.CeilToInt(Mathf.Max(0f, duelClock)) + "s  " + pWeapon.Name
+                    + (dashCooldown <= 0f ? "  DASH ready" : ""), big);
                 DrawStick(WalkRect(), walkVec, "WALK", new Color(0.15f, 0.45f, 0.95f));
                 DrawStick(AimRect(), aimVec, "AIM", new Color(0.95f, 0.65f, 0.15f));
                 GUI.Button(FireRect(), "FIRE", btn);
                 GUI.Button(ReloadRect(), "Reload", btn);
+                GUI.Button(DashRect(), dashCooldown <= 0f ? "DASH" : "dash " + dashCooldown.ToString("0.0"), btn);
+                Bar(new Rect(16, 262, 320, 16), Mathf.Max(0f, pHp) / pMaxHp, new Color(0.3f, 0.9f, 0.45f));
+                Bar(new Rect(16, 284, 320, 16), Mathf.Max(0f, eHp) / eMaxHp, new Color(0.95f, 0.35f, 0.3f));
+                if (pReload > 0f) Bar(new Rect(16, 306, 320, 10), 1f - pReload / pWeapon.ReloadTime, new Color(0.95f, 0.8f, 0.3f));
+                if (duelIntro > 0f)
+                    GUI.Label(new Rect(Screen.width / 2f - 220, Screen.height * 0.3f, 440, 50),
+                        playerUnit.Kind + "  vs  " + enemyUnit.Kind, big);
+                if (hurtFlash > 0f)
+                    GUI.Label(new Rect(Screen.width / 2f - 60, Screen.height * 0.62f, 120, 40), "HIT", big);
+                if (pHp < pMaxHp * 0.3f)
+                    GUI.Label(new Rect(16, 326, 320, 30), "LOW HP - orb at center, regen after 4s", big);
                 // Crosshair
-                GUI.Label(new Rect(Screen.width / 2f - 10, Screen.height / 2f - 14, 20, 28), "+", big);
+                GUI.Label(new Rect(Screen.width / 2f - 10, Screen.height / 2f - 14, 20, 28), hitmarkTime > 0f ? "X" : "+", big);
             }
             if (match.Phase == Phase.Perk)
             {
@@ -622,13 +736,24 @@ namespace GambitVanguard
                     {
                         match.PickPerk(perk.Id);
                         status = match.Log[match.Log.Count - 1];
-                        aiTurnPending = true; aiDelay = 0.7f;
+                        PlayTone("perk", 659f, 1318f, 0.3f, 0.7f);
+                        if (aiMovesNext) { aiTurnPending = true; aiDelay = 0.7f; }
+                        else status += " Your move, White.";
                     }
                 }
             }
             if (match.Phase == Phase.Over)
                 GUI.Label(new Rect(16, 170, Screen.width - 32, 60),
                     match.Winner == 0 ? "VICTORY. The enemy King falls." : "DEFEAT. Your King falls.", big);
+        }
+
+        private static void Bar(Rect r, float frac, Color c)
+        {
+            var old = GUI.color;
+            GUI.color = new Color(0f, 0f, 0f, 0.55f); GUI.Box(r, "");
+            GUI.color = c;
+            GUI.Box(new Rect(r.x + 2, r.y + 2, (r.width - 4) * Mathf.Clamp01(frac), r.height - 4), "");
+            GUI.color = old;
         }
 
         private void DrawStick(Rect r, Vector2 v, string label, Color knob)

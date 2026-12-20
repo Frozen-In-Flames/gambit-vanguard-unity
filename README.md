@@ -103,3 +103,24 @@ at 30 fps, 17.6 seconds.
   playmode capture entry, used for the proof video.
 
 Linux player build is attached to the release as a tar.gz.
+
+## v0.3.0 Fun, balance, and polish
+
+- Balance: enemy damage and spread now scale by chapter (Chapter I
+  enemy damage 0.62x with 2.8x spread, Chapter III 0.95x with 1.7x
+  spread), enemy fire has burst discipline with a breathing pause,
+  a 0.9 second duel-opening grace, and range-keeping movement.
+  Stationary pawn-versus-pawn melt is gone; dodging and cover pay.
+- Fixed: on AI-initiated captures the player now fights as their
+  own White piece (defender holding the square), not as the Black
+  attacker. Turn order after duels and perk picks is correct for
+  both initiators. AI perk choice is scored, and AI capture choice
+  prices in the attacking piece and avoids cheap King gambles.
+- Dash dodge: Shift on desktop, DASH button on touch, 2.2 second
+  cooldown, brief invulnerability, FOV kick, particles, sound.
+- Arena: symmetric cover pillars with real collision for player,
+  enemy, and projectiles; contested center health orb (+25,
+  12 second respawn); health regen after 4 seconds unhurt.
+- Feel: hitmarker, hurt flash, HP and reload bars, duel intro
+  banner, low-HP warning, muzzle burst, victory/defeat/perk/dash/
+  pickup sounds, material score and last-move highlight on board.

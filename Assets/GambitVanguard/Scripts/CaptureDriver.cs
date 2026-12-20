@@ -136,6 +136,7 @@ namespace GambitVanguard
                     Set("walkVec", new Vector2(Mathf.Sin(t * 1.7f) * 0.8f,
                                                dist > 6f ? 1f : 0.2f));
                     Set("fireHeld", true);
+                    if (Mathf.Sin(t * 0.9f) > 0.92f) Set("dashQueued", true);
                 }
                 if (t - duelStart > 25f && endAt < 0f) endAt = t + 1f;
             }

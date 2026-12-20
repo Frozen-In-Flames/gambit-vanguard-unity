@@ -32,6 +32,7 @@ namespace GambitVanguard
     {
         public int Level; public string Name, Subtitle, Description;
         public float EnemyHpMul, EnemyFireRateMul, EnemySpeedMul, AiAggression;
+        public float EnemyDamageMul = 1f, EnemySpreadMul = 1f;
     }
 
     public sealed class Unit
@@ -86,9 +87,9 @@ namespace GambitVanguard
         { foreach (var p in Perks) if (p.Id == id) return p; return null; }
         public static readonly Chapter[] Campaign =
         {
-            new Chapter { Level = 1, Name = "Chapter I: The Ivory Bastion", Subtitle = "Apprentice Skirmish", EnemyHpMul = 1f, EnemyFireRateMul = 1f, EnemySpeedMul = 1f, AiAggression = 1f, Description = "Standard battlefield skirmish against the apprentice order. Master your unit weapons and secure your first perks." },
-            new Chapter { Level = 2, Name = "Chapter II: Crimson Citadel", Subtitle = "Fortified Veterans", EnemyHpMul = 1.3f, EnemyFireRateMul = 1.25f, EnemySpeedMul = 1.15f, AiAggression = 1.4f, Description = "Enemy pieces are reinforced with energized plating and heightened trigger response." },
-            new Chapter { Level = 3, Name = "Chapter III: Void Grandmaster", Subtitle = "Final Royal Ascendancy", EnemyHpMul = 1.65f, EnemyFireRateMul = 1.5f, EnemySpeedMul = 1.3f, AiAggression = 1.8f, Description = "Face the supreme Obsidian Grandmaster. Elite marksmanship and an impenetrable King defensive phalanx." },
+            new Chapter { Level = 1, Name = "Chapter I: The Ivory Bastion", Subtitle = "Apprentice Skirmish", EnemyHpMul = 1f, EnemyFireRateMul = 1f, EnemySpeedMul = 1f, AiAggression = 1f, EnemyDamageMul = 0.62f, EnemySpreadMul = 2.8f, Description = "Standard battlefield skirmish against the apprentice order. Master your unit weapons and secure your first perks." },
+            new Chapter { Level = 2, Name = "Chapter II: Crimson Citadel", Subtitle = "Fortified Veterans", EnemyHpMul = 1.3f, EnemyFireRateMul = 1.25f, EnemySpeedMul = 1.15f, AiAggression = 1.4f, EnemyDamageMul = 0.78f, EnemySpreadMul = 2.2f, Description = "Enemy pieces are reinforced with energized plating and heightened trigger response." },
+            new Chapter { Level = 3, Name = "Chapter III: Void Grandmaster", Subtitle = "Final Royal Ascendancy", EnemyHpMul = 1.65f, EnemyFireRateMul = 1.5f, EnemySpeedMul = 1.3f, AiAggression = 1.8f, EnemyDamageMul = 0.95f, EnemySpreadMul = 1.7f, Description = "Face the supreme Obsidian Grandmaster. Elite marksmanship and an impenetrable King defensive phalanx." },
         };
     }
 
@@ -235,10 +236,30 @@ namespace GambitVanguard
                 {
                     float s = (float)rng.NextDouble();
                     if (m.CaptureId != null)
-                        s += GambitData.Value(ById(m.CaptureId).Kind) * Chapter.AiAggression;
+                    {
+                        // Trade-aware: a capture starts a duel the attacker
+                        // can lose, so price in the attacking piece too.
+                        s += GambitData.Value(ById(m.CaptureId).Kind) * Chapter.AiAggression
+                           - GambitData.Value(u.Kind) * 0.35f;
+                        if (u.Kind == PieceKind.King) s -= 2f; // do not gamble the King cheaply
+                    }
                     s += (7 - Math.Abs(3.5f - m.Col)) * 0.02f + m.Row * 0.03f;
                     if (s > bestScore) { bestScore = s; best = m; }
                 }
+            }
+            return best;
+        }
+        // AI perk choice: survival first for royalty, damage otherwise.
+        public PerkDef BestPerkChoice()
+        {
+            PerkDef best = null; float bestScore = float.NegativeInfinity;
+            foreach (var p in PerkChoices)
+            {
+                float score = p.HpBonus * 0.08f + (p.DamageMul - 1f) * 8f
+                    + (p.FireRateMul - 1f) * 6f + (p.SpeedMul - 1f) * 4f
+                    + p.Vampiric * 0.12f + (p.MagMul - 1f) * 2f;
+                if (PerkFor != null && PerkFor.Kind == PieceKind.King) score += p.HpBonus * 0.1f;
+                if (score > bestScore) { bestScore = score; best = p; }
             }
             return best;
         }
@@ -253,7 +274,7 @@ namespace GambitVanguard
                 speed *= p.SpeedMul; weapon.AmmoMax = (int)Math.Round(weapon.AmmoMax * p.MagMul);
                 weapon.ReloadTime *= p.ReloadMul;
             }
-            if (u.Side == 1) { weapon.FireRate *= Chapter.EnemyFireRateMul; speed *= Chapter.EnemySpeedMul; }
+            if (u.Side == 1) { weapon.FireRate *= Chapter.EnemyFireRateMul; weapon.Damage *= Chapter.EnemyDamageMul; weapon.Spread *= Chapter.EnemySpreadMul; speed *= Chapter.EnemySpeedMul; }
         }
     }
 }
