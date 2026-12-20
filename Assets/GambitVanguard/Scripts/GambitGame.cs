@@ -1,0 +1,516 @@
+
+// Gambit Vanguard, Unity rebuild. Developed by Aries Drake Hilton.
+// One bootstrap MonoBehaviour builds the whole game procedurally at
+// runtime: board, pieces, arena, pillars, projectiles, HUD. Zero
+// imported asset files, matching the Polyglot Procedural design.
+// White pieces are white, Black pieces are black, board and duel.
+// Duel controls: desktop WASD/arrows + mouse drag or Q/E turn,
+// click/Space fire, R reload. Touch: WALK stick left, AIM stick
+// beside it left of FIRE/Reload, walk+aim+fire simultaneous.
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace GambitVanguard
+{
+    public sealed class GambitGame : MonoBehaviour
+    {
+        private Match match;
+        private int chapterIndex;
+        private Unit selected;
+        private readonly List<Move> highlights = new List<Move>();
+        private GameObject boardRoot, arenaRoot, playerObj, enemyObj;
+        private Camera cam;
+        private string status = "";
+        private bool aiTurnPending;
+        private float aiDelay;
+
+        // Duel state
+        private Unit duelAtk, duelDef;
+        private WeaponDef pWeapon, eWeapon;
+        private float pHp, pMaxHp, eHp, eMaxHp, pSpeed, eSpeed;
+        private int pAmmo; private float pCooldown, pReload, eCooldown, duelClock;
+        private float yaw, pitch;
+        private readonly List<Projectile> projectiles = new List<Projectile>();
+        private sealed class Projectile
+        { public GameObject Obj; public Vector3 Vel; public float Damage; public bool FromPlayer; public float Life; }
+
+        // Touch sticks: each tracks its own fingerId.
+        private Vector2 walkVec, aimVec; private int walkFinger = -1, aimFinger = -1;
+        private bool fireHeld;
+
+        private void Start()
+        {
+            cam = Camera.main;
+            if (cam == null)
+            {
+                var go = new GameObject("Main Camera"); go.tag = "MainCamera";
+                cam = go.AddComponent<Camera>(); go.AddComponent<AudioListener>();
+            }
+            var lightGo = new GameObject("Sun");
+            var light = lightGo.AddComponent<Light>(); light.type = LightType.Directional;
+            light.intensity = 1.2f; lightGo.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+            RenderSettings.ambientLight = new Color(0.35f, 0.38f, 0.5f);
+            NewMatch(0);
+        }
+
+        private void NewMatch(int chapter)
+        {
+            chapterIndex = chapter;
+            match = new Match(GambitData.Campaign[chapter]);
+            selected = null; highlights.Clear(); aiTurnPending = false;
+            BuildBoard(); DestroyArena();
+            status = match.Chapter.Name + ". Your move, White. Click a piece.";
+            PositionBoardCamera();
+        }
+
+        private static Material Mat(Color c)
+        {
+            var m = new Material(Shader.Find("Standard")); m.color = c; return m;
+        }
+        private static GameObject Prim(PrimitiveType t, Transform parent, Vector3 pos,
+                                       Vector3 scale, Color color, string name)
+        {
+            var go = GameObject.CreatePrimitive(t); go.name = name;
+            go.transform.SetParent(parent, false); go.transform.localPosition = pos;
+            go.transform.localScale = scale;
+            go.GetComponent<Renderer>().material = Mat(color);
+            return go;
+        }
+        private static Color Hex(string h)
+        { Color c; return ColorUtility.TryParseHtmlString(h, out c) ? c : Color.white; }
+
+        // ---------- Board ----------
+        private void BuildBoard()
+        {
+            if (boardRoot != null) Destroy(boardRoot);
+            boardRoot = new GameObject("Board");
+            var lightSq = new Color(0.82f, 0.86f, 0.98f); var darkSq = new Color(0.16f, 0.2f, 0.42f);
+            for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
+            {
+                var sq = Prim(PrimitiveType.Cube, boardRoot.transform,
+                    new Vector3(c - 3.5f, -0.06f, r - 3.5f), new Vector3(1f, 0.12f, 1f),
+                    (r + c) % 2 == 0 ? lightSq : darkSq, "Square_" + r + "_" + c);
+                sq.AddComponent<SquareTag>().Init(r, c);
+            }
+            foreach (var u in match.Units) if (u.Alive) BuildPiece(u);
+            foreach (var m in highlights)
+                Prim(PrimitiveType.Cylinder, boardRoot.transform,
+                    new Vector3(m.Col - 3.5f, 0.03f, m.Row - 3.5f), new Vector3(0.55f, 0.03f, 0.55f),
+                    m.CaptureId != null ? new Color(0.95f, 0.3f, 0.3f) : new Color(0.3f, 0.85f, 0.95f),
+                    "Highlight");
+        }
+
+        private void BuildPiece(Unit u)
+        {
+            // White side white, Black side black. Accent ring in weapon color.
+            Color body = u.Side == 0 ? new Color(0.96f, 0.96f, 0.98f) : new Color(0.05f, 0.05f, 0.08f);
+            Color accent = Hex(GambitData.Weapon(u.Kind).ColorHex);
+            var root = new GameObject("Piece_" + u.Id);
+            root.transform.SetParent(boardRoot.transform, false);
+            root.transform.localPosition = new Vector3(u.Col - 3.5f, 0f, u.Row - 3.5f);
+            root.AddComponent<PieceTag>().Init(u.Id);
+            Prim(PrimitiveType.Cylinder, root.transform, new Vector3(0, 0.05f, 0),
+                 new Vector3(0.62f, 0.1f, 0.62f), accent, "Base");
+            float h = u.Kind == PieceKind.Pawn ? 0.45f : u.Kind == PieceKind.King ? 0.95f
+                    : u.Kind == PieceKind.Queen ? 0.88f : 0.7f;
+            Prim(PrimitiveType.Cylinder, root.transform, new Vector3(0, h * 0.5f, 0),
+                 new Vector3(0.34f, h, 0.34f), body, "Body");
+            var headType = u.Kind == PieceKind.Knight ? PrimitiveType.Cube
+                         : u.Kind == PieceKind.Rook ? PrimitiveType.Cube : PrimitiveType.Sphere;
+            Prim(headType, root.transform, new Vector3(0, h + 0.16f, 0),
+                 Vector3.one * 0.34f, body, "Head");
+            if (u.Kind == PieceKind.King || u.Kind == PieceKind.Queen)
+                Prim(PrimitiveType.Cylinder, root.transform, new Vector3(0, h + 0.42f, 0),
+                     new Vector3(0.1f, 0.28f, 0.1f), accent, "Crown");
+            if (u.Kind == PieceKind.Bishop)
+                Prim(PrimitiveType.Capsule, root.transform, new Vector3(0, h + 0.3f, 0),
+                     new Vector3(0.18f, 0.3f, 0.18f), accent, "Mitre");
+            var col = root.AddComponent<BoxCollider>();
+            col.center = new Vector3(0, 0.5f, 0); col.size = new Vector3(0.8f, 1.1f, 0.8f);
+        }
+
+        private void PositionBoardCamera()
+        {
+            cam.transform.position = new Vector3(0f, 8.5f, 8.5f);
+            cam.transform.rotation = Quaternion.Euler(45f, 180f, 0f);
+            cam.fieldOfView = 50f;
+        }
+
+        private void Update()
+        {
+            if (match == null) return;
+            if (match.Phase == Phase.Board)
+            {
+                if (aiTurnPending)
+                {
+                    aiDelay -= Time.deltaTime;
+                    if (aiDelay <= 0f) { aiTurnPending = false; AiMove(); }
+                }
+                else HandleBoardClick();
+            }
+            else if (match.Phase == Phase.Duel) UpdateDuel();
+        }
+
+        private void HandleBoardClick()
+        {
+            bool clicked = Input.GetMouseButtonDown(0);
+            Vector2 pos = Input.mousePosition;
+            if (!clicked && Input.touchCount > 0 && Input.GetTouch(0).phase == TouchPhase.Began)
+            { clicked = true; pos = Input.GetTouch(0).position; }
+            if (!clicked) return;
+            var ray = cam.ScreenPointToRay(pos);
+            RaycastHit hit;
+            if (!Physics.Raycast(ray, out hit, 100f)) return;
+            var pt = hit.collider.GetComponent<PieceTag>();
+            var st = hit.collider.GetComponent<SquareTag>();
+            if (pt != null)
+            {
+                var u = match.ById(pt.UnitId);
+                if (u != null && u.Side == 0)
+                {
+                    selected = u; highlights.Clear(); highlights.AddRange(match.LegalMoves(u));
+                    status = u.Kind + " selected. " + GambitData.Weapon(u.Kind).Name + ".";
+                    BuildBoard(); return;
+                }
+                if (u != null && selected != null)
+                {
+                    foreach (var m in highlights)
+                        if (m.CaptureId == u.Id) { Declare(m); return; }
+                }
+            }
+            if (st != null && selected != null)
+                foreach (var m in highlights)
+                    if (m.Row == st.Row && m.Col == st.Col) { Declare(m); return; }
+        }
+
+        private void Declare(Move m)
+        {
+            selected = null; highlights.Clear();
+            bool duel = match.DeclareMove(m);
+            if (duel) StartDuel();
+            else
+            {
+                BuildBoard(); status = match.Log[match.Log.Count - 1];
+                aiTurnPending = true; aiDelay = 0.7f;
+            }
+        }
+
+        private void AiMove()
+        {
+            var m = match.ChooseAiMove();
+            if (m == null) { status = "No legal moves. Victory."; return; }
+            bool duel = match.DeclareMove(m.Value);
+            if (duel) StartDuel();
+            else { BuildBoard(); status = match.Log[match.Log.Count - 1] + " Your move, White."; }
+        }
+
+        // ---------- Duel ----------
+        private void StartDuel()
+        {
+            duelAtk = match.ById(match.Pending.Value.UnitId);
+            duelDef = match.ById(match.Pending.Value.CaptureId);
+            int hp; float spd;
+            match.DuelStats(duelAtk, out pWeapon, out hp, out spd);
+            pMaxHp = pHp = hp; pSpeed = spd; pAmmo = pWeapon.AmmoMax;
+            match.DuelStats(duelDef, out eWeapon, out hp, out spd);
+            eMaxHp = eHp = hp; eSpeed = spd;
+            pCooldown = pReload = eCooldown = 0f; duelClock = GambitData.DuelSeconds;
+            yaw = 0f; pitch = 0f; walkVec = aimVec = Vector2.zero;
+            walkFinger = aimFinger = -1; fireHeld = false;
+            BuildArena();
+            status = "Duel: " + duelAtk.Kind + " vs " + duelDef.Kind + ". Defender holds on expiry.";
+        }
+
+        private void BuildArena()
+        {
+            DestroyArena();
+            if (boardRoot != null) boardRoot.SetActive(false);
+            arenaRoot = new GameObject("Arena");
+            var floor = new Color(0.1f, 0.12f, 0.24f); var wall = new Color(0.2f, 0.24f, 0.45f);
+            Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(0, -0.1f, 0),
+                 new Vector3(30f, 0.2f, 22f), floor, "Floor");
+            Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(0, 2f, 11f),
+                 new Vector3(30f, 4f, 0.5f), wall, "WallN");
+            Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(0, 2f, -11f),
+                 new Vector3(30f, 4f, 0.5f), wall, "WallS");
+            Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(15f, 2f, 0),
+                 new Vector3(0.5f, 4f, 22f), wall, "WallE");
+            Prim(PrimitiveType.Cube, arenaRoot.transform, new Vector3(-15f, 2f, 0),
+                 new Vector3(0.5f, 4f, 22f), wall, "WallW");
+            var rng = new System.Random(20261219);
+            for (int i = 0; i < 8; i++)
+                Prim(PrimitiveType.Cylinder, arenaRoot.transform,
+                    new Vector3((float)(rng.NextDouble() * 20 - 10), 1.5f, (float)(rng.NextDouble() * 14 - 7)),
+                    new Vector3(1.2f, 3f, 1.2f), new Color(0.3f, 0.35f, 0.6f), "Pillar");
+            playerObj = new GameObject("Player");
+            playerObj.transform.SetParent(arenaRoot.transform, false);
+            playerObj.transform.localPosition = new Vector3(-8f, 1.6f, 0f);
+            enemyObj = BuildDuelist(duelDef, new Vector3(8f, 0f, 0f));
+        }
+
+        private GameObject BuildDuelist(Unit u, Vector3 pos)
+        {
+            Color body = u.Side == 0 ? new Color(0.96f, 0.96f, 0.98f) : new Color(0.05f, 0.05f, 0.08f);
+            var root = new GameObject("Duelist_" + u.Id);
+            root.transform.SetParent(arenaRoot.transform, false); root.transform.localPosition = pos;
+            Prim(PrimitiveType.Capsule, root.transform, new Vector3(0, 0.9f, 0),
+                 new Vector3(0.7f, 0.9f, 0.7f), body, "Body");
+            Prim(PrimitiveType.Sphere, root.transform, new Vector3(0, 1.95f, 0),
+                 Vector3.one * 0.45f, body, "Head");
+            Prim(PrimitiveType.Cube, root.transform, new Vector3(0.45f, 1.25f, 0),
+                 new Vector3(0.9f, 0.14f, 0.14f), Hex(GambitData.Weapon(u.Kind).ColorHex), "Weapon");
+            var col = root.AddComponent<CapsuleCollider>();
+            col.center = new Vector3(0, 1f, 0); col.radius = 0.45f; col.height = 2.1f;
+            return root;
+        }
+
+        private void DestroyArena()
+        {
+            foreach (var p in projectiles) if (p.Obj != null) Destroy(p.Obj);
+            projectiles.Clear();
+            if (arenaRoot != null) Destroy(arenaRoot);
+            arenaRoot = null;
+            if (boardRoot != null) boardRoot.SetActive(true);
+        }
+
+        private void UpdateDuel()
+        {
+            float dt = Time.deltaTime;
+            duelClock -= dt;
+            ReadTouchSticks();
+            // Desktop move/turn
+            Vector2 move = walkVec;
+            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) move.y += 1f;
+            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) move.y -= 1f;
+            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) move.x -= 1f;
+            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) move.x += 1f;
+            if (Input.GetKey(KeyCode.Q)) yaw -= 1.8f * dt;
+            if (Input.GetKey(KeyCode.E)) yaw += 1.8f * dt;
+            yaw += aimVec.x * 2.6f * dt;
+            pitch = Mathf.Clamp(pitch + aimVec.y * 1.6f * dt, -0.6f, 0.6f);
+            if (Input.GetMouseButton(0) && Input.touchCount == 0)
+            {
+                yaw += Input.GetAxis("Mouse X") * 0.12f;
+                pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * 0.08f, -0.6f, 0.6f);
+            }
+            if (move.magnitude > 1f) move = move.normalized;
+            Vector3 fwd = new Vector3(Mathf.Cos(yaw), 0f, -Mathf.Sin(yaw));
+            Vector3 right = new Vector3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
+            Vector3 delta = (fwd * move.y + right * move.x) * pSpeed * dt;
+            Vector3 pos = playerObj.transform.localPosition + delta;
+            pos.x = Mathf.Clamp(pos.x, -14f, 14f); pos.z = Mathf.Clamp(pos.z, -10f, 10f);
+            pos.y = 1.6f; playerObj.transform.localPosition = pos;
+            cam.transform.position = arenaRoot.transform.TransformPoint(pos);
+            cam.transform.rotation = Quaternion.Euler(-pitch * Mathf.Rad2Deg, 90f - yaw * Mathf.Rad2Deg, 0f);
+            cam.fieldOfView = 70f;
+
+            pCooldown -= dt; eCooldown -= dt;
+            if (pReload > 0f) { pReload -= dt; if (pReload <= 0f) pAmmo = pWeapon.AmmoMax; }
+            bool firing = fireHeld || Input.GetKey(KeyCode.Space)
+                          || (Input.GetMouseButton(0) && Input.touchCount == 0 && Input.GetKey(KeyCode.LeftShift));
+            if (Input.GetKeyDown(KeyCode.R)) StartReload();
+            if (firing) TryFirePlayer();
+
+            // Enemy AI: strafe, approach, fire with chapter-scaled weapon.
+            Vector3 ep = enemyObj.transform.localPosition;
+            Vector3 toPlayer = pos - new Vector3(ep.x, 1.6f, ep.z);
+            float dist = toPlayer.magnitude;
+            Vector3 eMove = Vector3.zero;
+            if (dist > 7f) eMove += toPlayer.normalized;
+            eMove += new Vector3(Mathf.Sin(Time.time * 1.3f), 0f, Mathf.Cos(Time.time * 1.3f)) * 0.6f;
+            ep += eMove.normalized * eSpeed * 0.55f * dt;
+            ep.x = Mathf.Clamp(ep.x, -14f, 14f); ep.z = Mathf.Clamp(ep.z, -10f, 10f); ep.y = 0f;
+            enemyObj.transform.localPosition = ep;
+            enemyObj.transform.rotation = Quaternion.LookRotation(
+                new Vector3(toPlayer.x, 0f, toPlayer.z), Vector3.up);
+            if (eCooldown <= 0f && dist < 22f)
+            {
+                eCooldown = 1f / eWeapon.FireRate;
+                for (int i = 0; i < eWeapon.ProjectileCount; i++)
+                {
+                    Vector3 dir = (pos - (ep + new Vector3(0f, 1.3f, 0f))).normalized;
+                    dir += new Vector3(Random.Range(-1f, 1f), Random.Range(-0.4f, 0.4f),
+                                       Random.Range(-1f, 1f)) * eWeapon.Spread * 4f;
+                    SpawnProjectile(ep + new Vector3(0f, 1.3f, 0f), dir.normalized,
+                        eWeapon.ProjectileSpeed, eWeapon.Damage, false, Hex(eWeapon.ColorHex));
+                }
+            }
+            UpdateProjectiles(dt);
+            if (eHp <= 0f) EndDuel(true, false);
+            else if (pHp <= 0f) EndDuel(false, false);
+            else if (duelClock <= 0f) EndDuel(false, true); // defender holds
+        }
+
+        private void StartReload()
+        { if (pReload <= 0f && pAmmo < pWeapon.AmmoMax) pReload = pWeapon.ReloadTime; }
+
+        private void TryFirePlayer()
+        {
+            if (pCooldown > 0f || pReload > 0f) return;
+            if (pAmmo <= 0) { StartReload(); return; }
+            pAmmo--; pCooldown = 1f / pWeapon.FireRate;
+            Vector3 origin = playerObj.transform.localPosition + new Vector3(0f, -0.15f, 0f);
+            for (int i = 0; i < pWeapon.ProjectileCount; i++)
+            {
+                Vector3 dir = new Vector3(Mathf.Cos(yaw), Mathf.Tan(pitch), -Mathf.Sin(yaw)).normalized;
+                dir += new Vector3(Random.Range(-1f, 1f), Random.Range(-1f, 1f), Random.Range(-1f, 1f))
+                       * pWeapon.Spread;
+                SpawnProjectile(origin, dir.normalized, pWeapon.ProjectileSpeed,
+                                pWeapon.Damage, true, Hex(pWeapon.ColorHex));
+            }
+            if (pAmmo <= 0) StartReload();
+        }
+
+        private void SpawnProjectile(Vector3 origin, Vector3 dir, float speed,
+                                     float damage, bool fromPlayer, Color color)
+        {
+            var go = Prim(PrimitiveType.Sphere, arenaRoot.transform, origin,
+                          Vector3.one * 0.16f, color, "Projectile");
+            var col = go.GetComponent<Collider>(); if (col != null) Destroy(col);
+            projectiles.Add(new Projectile { Obj = go, Vel = dir * speed,
+                Damage = damage, FromPlayer = fromPlayer, Life = 2.5f });
+        }
+
+        private void UpdateProjectiles(float dt)
+        {
+            for (int i = projectiles.Count - 1; i >= 0; i--)
+            {
+                var p = projectiles[i]; p.Life -= dt;
+                p.Obj.transform.localPosition += p.Vel * dt;
+                Vector3 pp = p.Obj.transform.localPosition;
+                bool dead = p.Life <= 0f || Mathf.Abs(pp.x) > 15f || Mathf.Abs(pp.z) > 11f || pp.y < 0f;
+                if (!dead && p.FromPlayer)
+                {
+                    Vector3 ep = enemyObj.transform.localPosition + new Vector3(0f, 1.1f, 0f);
+                    if (Vector3.Distance(pp, ep) < 0.75f)
+                    {
+                        eHp -= p.Damage; dead = true;
+                        if (duelAtk.Perks.Contains("vampiric_core"))
+                            pHp = Mathf.Min(pMaxHp, pHp + 15f);
+                    }
+                }
+                if (!dead && !p.FromPlayer)
+                {
+                    if (Vector3.Distance(pp, playerObj.transform.localPosition) < 0.7f)
+                    { pHp -= p.Damage; dead = true; }
+                }
+                if (dead) { Destroy(p.Obj); projectiles.RemoveAt(i); }
+            }
+        }
+
+        private void EndDuel(bool attackerWins, bool timer)
+        {
+            var victor = match.ResolveDuel(attackerWins, timer);
+            DestroyArena(); BuildBoard(); PositionBoardCamera();
+            status = match.Log[match.Log.Count - 1];
+            if (match.Phase == Phase.Perk && victor.Side == 1)
+            {
+                // AI picks its own perk immediately.
+                match.PickPerk(match.PerkChoices[0].Id);
+                status += " " + match.Log[match.Log.Count - 1] + " Your move, White.";
+            }
+            else if (match.Phase == Phase.Board)
+            { aiTurnPending = true; aiDelay = 0.7f; }
+        }
+
+        // Touch layout mirrors Polyglot v3.38.2: WALK, AIM beside it,
+        // then FIRE and Reload. Rects in GUI space (origin top-left).
+        private Rect WalkRect() { float s = Mathf.Min(Screen.width, Screen.height) * 0.34f;
+            return new Rect(16f, Screen.height - s - 46f, s, s); }
+        private Rect AimRect() { var w = WalkRect();
+            return new Rect(w.xMax + 10f, w.y, w.width, w.height); }
+        private Rect FireRect() { float w = Screen.width * 0.24f;
+            return new Rect(Screen.width - w - 16f, Screen.height - 190f, w, 84f); }
+        private Rect ReloadRect() { var f = FireRect();
+            return new Rect(f.x, f.yMax + 10f, f.width, 64f); }
+
+        private void ReadTouchSticks()
+        {
+            fireHeld = false;
+            bool walkSeen = false, aimSeen = false;
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var t = Input.GetTouch(i);
+                Vector2 gui = new Vector2(t.position.x, Screen.height - t.position.y);
+                if (FireRect().Contains(gui)) { fireHeld = true; continue; }
+                if (ReloadRect().Contains(gui))
+                { if (t.phase == TouchPhase.Began) StartReload(); continue; }
+                if (WalkRect().Contains(gui) && (walkFinger == -1 || walkFinger == t.fingerId))
+                { walkFinger = t.fingerId; walkSeen = true; walkVec = StickVec(WalkRect(), gui); }
+                else if (AimRect().Contains(gui) && (aimFinger == -1 || aimFinger == t.fingerId))
+                { aimFinger = t.fingerId; aimSeen = true; aimVec = StickVec(AimRect(), gui); }
+            }
+            if (!walkSeen) { walkFinger = -1; walkVec = Vector2.zero; }
+            if (!aimSeen) { aimFinger = -1; aimVec = Vector2.zero; }
+        }
+        private static Vector2 StickVec(Rect r, Vector2 gui)
+        {
+            Vector2 v = new Vector2((gui.x - r.center.x) / (r.width * 0.5f),
+                                    (r.center.y - gui.y) / (r.height * 0.5f));
+            if (v.magnitude < 0.12f) return Vector2.zero;
+            return v.magnitude > 1f ? v.normalized : v;
+        }
+
+        private void OnGUI()
+        {
+            if (match == null) return;
+            var big = new GUIStyle(GUI.skin.label) { fontSize = 20, wordWrap = true };
+            var btn = new GUIStyle(GUI.skin.button) { fontSize = 18 };
+            GUI.Label(new Rect(16, 10, Screen.width - 32, 64), status, big);
+            for (int i = 0; i < GambitData.Campaign.Length; i++)
+                if (GUI.Button(new Rect(16 + i * 210, 74, 200, 40),
+                               GambitData.Campaign[i].Name.Split(':')[0], btn))
+                    NewMatch(i);
+            if (GUI.Button(new Rect(16, 120, 200, 40), "Restart match", btn)) NewMatch(chapterIndex);
+
+            if (match.Phase == Phase.Duel)
+            {
+                GUI.Label(new Rect(16, 170, 520, 90),
+                    "You " + duelAtk.Kind + " HP " + Mathf.CeilToInt(Mathf.Max(0f, pHp)) + "/" + (int)pMaxHp
+                    + "  Ammo " + pAmmo + (pReload > 0f ? " reloading" : "")
+                    + "\nEnemy " + duelDef.Kind + " HP " + Mathf.CeilToInt(Mathf.Max(0f, eHp)) + "/" + (int)eMaxHp
+                    + "\nClock " + Mathf.CeilToInt(Mathf.Max(0f, duelClock)) + "s  " + pWeapon.Name, big);
+                DrawStick(WalkRect(), walkVec, "WALK", new Color(0.15f, 0.45f, 0.95f));
+                DrawStick(AimRect(), aimVec, "AIM", new Color(0.95f, 0.65f, 0.15f));
+                GUI.Button(FireRect(), "FIRE", btn);
+                GUI.Button(ReloadRect(), "Reload", btn);
+                // Crosshair
+                GUI.Label(new Rect(Screen.width / 2f - 10, Screen.height / 2f - 14, 20, 28), "+", big);
+            }
+            if (match.Phase == Phase.Perk)
+            {
+                GUI.Label(new Rect(16, 170, Screen.width - 32, 40),
+                    "Pick a perk for your " + match.PerkFor.Kind + ":", big);
+                for (int i = 0; i < match.PerkChoices.Count; i++)
+                {
+                    var perk = match.PerkChoices[i];
+                    if (GUI.Button(new Rect(16, 220 + i * 70, 560, 60),
+                                   perk.Name + " - " + perk.Description, btn))
+                    {
+                        match.PickPerk(perk.Id);
+                        status = match.Log[match.Log.Count - 1];
+                        aiTurnPending = true; aiDelay = 0.7f;
+                    }
+                }
+            }
+            if (match.Phase == Phase.Over)
+                GUI.Label(new Rect(16, 170, Screen.width - 32, 60),
+                    match.Winner == 0 ? "VICTORY. The enemy King falls." : "DEFEAT. Your King falls.", big);
+        }
+
+        private void DrawStick(Rect r, Vector2 v, string label, Color knob)
+        {
+            GUI.Box(r, "");
+            float ks = r.width * 0.42f;
+            var kr = new Rect(r.center.x + v.x * r.width * 0.28f - ks / 2f,
+                              r.center.y - v.y * r.height * 0.28f - ks / 2f, ks, ks);
+            var old = GUI.color; GUI.color = knob; GUI.Box(kr, ""); GUI.color = old;
+            GUI.Label(new Rect(r.x, r.yMax + 2f, r.width, 24f), label);
+        }
+    }
+
+    public sealed class PieceTag : MonoBehaviour
+    { public string UnitId; public void Init(string id) { UnitId = id; } }
+    public sealed class SquareTag : MonoBehaviour
+    { public int Row, Col; public void Init(int r, int c) { Row = r; Col = c; } }
+}
